@@ -1,0 +1,17 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+*~
+*.swp
+.idea/
+.vscode/
+
+# Python (build tool)
+__pycache__/
+*.py[cod]
+
+# LLM 作業用ディレクトリ / 監査ログ（実サイト側で生成されるもの。リポジトリには含めない）
+.ht-mcp/
+
+# ローカルの実験用設定など
+*.local

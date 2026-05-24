@@ -1,0 +1,26 @@
+# ============================================================
+#  mcp.php 用 .htaccess（Apache 共有ホスト向け）
+#  mcp.php と同じドキュメントルートに一緒に置く。
+#
+#  目的: Bearer トークン（Authorization ヘッダ）を PHP に届ける。
+#  Apache の CGI/FastCGI（cgi-fcgi / mod_fcgid / mod_proxy_fcgi → PHP-FPM）は、
+#  CGI 仕様により Authorization ヘッダをスクリプトに渡さない。MCP の本体リクエストは
+#  Bearer トークンを使うため、これが無いと毎回「認証が必要です」(401) になる。
+#
+#  ※ Apache + mod_php や、nginx + PHP-FPM では通常このファイルは不要。
+#  ※ アップロード後に 500 エラーになったら、CGIPassAuth の行だけ削除して再試行。
+# ============================================================
+
+# Apache 2.4.13+ の本命: CGI/FastCGI に Authorization を渡す
+CGIPassAuth On
+
+# 上が使えない/古い環境向けのフォールバック（環境変数として注入）。
+# mcp.php は HTTP_AUTHORIZATION / REDIRECT_HTTP_AUTHORIZATION の両方を見る。
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteCond %{HTTP:Authorization} .
+  RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+</IfModule>
+<IfModule mod_setenvif.c>
+  SetEnvIf Authorization "(.+)" HTTP_AUTHORIZATION=$1
+</IfModule>
