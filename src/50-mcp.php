@@ -28,6 +28,9 @@ function mcp_instructions() {
         . 'write_file からやり直します（read-after-write）。';
     $lines[] = '4. 完了報告には、確認できた変更箇所の実引用と、write_file が返した保存確認'
         . '（バイト数・SHA-256）を含めてください。日付などは解決済みの絶対値で伝えること。';
+    $lines[] = '5. 画像など binary ファイルを置くときは、write_file への base64 直渡しではなく'
+        . ' prepare_upload を使うこと。返ってくる curl コマンドを bash/コードツールで実行して'
+        . 'アップロードする（URL から取れるものは download でもよい）。';
 
     if (mcp_workspace_available()) {
         $ws = MCP_WORKSPACE_DIR;

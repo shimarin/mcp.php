@@ -129,6 +129,7 @@ DBを持たないため個別のトークン失効はできない。代わりに
 | `mcp.php/authorize` | ログインフォーム → code発行 |
 | `mcp.php/token` | code検証 → access_token / refresh_token |
 | `mcp.php/register` | 動的クライアント登録（RFC 7591）。client_idを返すのみ |
+| `POST mcp.php/upload` | `prepare_upload` が発行した upload トークンで binary を直接受信し保存 |
 | `POST mcp.php`（Bearer付） | JSON-RPC本体（initialize / tools/list / tools/call …） |
 
 唯一の前提はホストが PATH_INFO を `mcp.php` に渡すこと。これが無効な環境向けには、クエリ形式
@@ -161,6 +162,7 @@ DBを持たないため個別のトークン失効はできない。代わりに
 | `write_file` | ファイル新規作成・全文上書き（`encoding=base64` で binary 可） | on |
 | `edit_file` | 既存ファイルの部分置換（find/replace） | on |
 | `download` | http(s) URL を取得してサイトに保存（画像等） | on |
+| `prepare_upload` | binary 直接アップロード用の curl コマンドを発行（→ `/upload`） | on |
 | `list_dir` | ディレクトリ一覧 | on |
 | `move` | 移動・リネーム | on |
 | `delete` | 削除 | on（offにできる） |

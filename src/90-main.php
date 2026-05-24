@@ -31,6 +31,9 @@ function mcp_main() {
         case '/register':
             mcp_register();
             return;
+        case '/upload':
+            mcp_handle_upload();
+            return;
     }
 
     $method = isset($_SERVER['REQUEST_METHOD']) ? $_SERVER['REQUEST_METHOD'] : 'GET';

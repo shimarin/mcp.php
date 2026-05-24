@@ -24,3 +24,4 @@
 | [0014](0014-mutation-must-call-tools.md) | 「ツールを呼ばずに完了報告」事故への対策（read-after-write） | Accepted |
 | [0015](0015-edit-file-partial-edits.md) | 部分編集ツール edit_file（純PHP find/replace） | Accepted |
 | [0016](0016-binary-and-image-upload.md) | バイナリ/画像のアップロード経路（base64 write と download） | Accepted |
+| [0017](0017-out-of-band-binary-upload.md) | 帯域外バイナリアップロード（prepare_upload + /upload） | Accepted |

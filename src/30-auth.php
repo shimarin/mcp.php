@@ -229,6 +229,59 @@ function mcp_token_refresh($params) {
     mcp_send_token_response($payload['cid'], false);
 }
 
+// 生バイトの直接POSTアップロード（prepare_upload が発行したトークンで認証）。
+// MCP ツール引数では運べない binary を、クライアントの curl から受ける経路。
+function mcp_handle_upload() {
+    if (!isset($_SERVER['REQUEST_METHOD']) || $_SERVER['REQUEST_METHOD'] !== 'POST') {
+        mcp_send_json(['error' => 'method_not_allowed'], 405, ['Allow' => 'POST']);
+    }
+    $token = mcp_get_bearer_token();
+    if ($token === null && isset($_GET['token'])) {
+        $token = $_GET['token'];
+    }
+    $payload = ($token === null) ? null : mcp_verify_token($token, 'upload');
+    if ($payload === null || !isset($payload['path'])) {
+        mcp_send_json(['error' => 'invalid_token',
+            'error_description' => 'upload トークンが無効または期限切れです'], 401);
+    }
+    $GLOBALS['MCP_CLIENT_ID'] = $payload['cid'];
+    $path = $payload['path'];
+
+    if (!empty($_FILES)) {
+        $f = reset($_FILES);
+        $tmp = is_array($f['tmp_name']) ? $f['tmp_name'][0] : $f['tmp_name'];
+        $data = @file_get_contents($tmp);
+    } else {
+        $data = file_get_contents('php://input');
+    }
+    if ($data === false || $data === '') {
+        mcp_send_json(['error' => 'empty_body',
+            'error_description' => '本文が空です（--data-binary @file で送ってください）'], 400);
+    }
+
+    try {
+        mcp_assert_image_sane($path, $data);
+        $rp = mcp_resolve_path($path, false);
+        mcp_assert_writable_target($rp);
+        $dir = dirname($rp);
+        if (!is_dir($dir) && !@mkdir($dir, 0755, true)) {
+            throw new Exception('親ディレクトリを作成できません');
+        }
+        $n = file_put_contents($rp, $data);
+        if ($n === false) {
+            throw new Exception('書き込みに失敗しました');
+        }
+    } catch (Exception $e) {
+        mcp_audit_log('upload', ['path' => $path], 'error', $e->getMessage());
+        mcp_send_json(['error' => 'write_failed', 'error_description' => $e->getMessage()], 400);
+    }
+
+    $sha = hash('sha256', $data);
+    mcp_audit_log('upload', ['path' => $path, 'bytes' => $n, 'sha256' => $sha], 'ok', null);
+    mcp_send_json(['ok' => true, 'path' => $path, 'bytes' => $n, 'sha256' => $sha], 200,
+        ['Cache-Control' => 'no-store']);
+}
+
 function mcp_send_token_response($cid, $with_refresh) {
     $resp = [
         'access_token' => mcp_issue_token($cid, 'access', MCP_ACCESS_TTL),

@@ -52,6 +52,7 @@ define('MCP_PROTOCOL_VERSION', '2025-06-18');
 define('MCP_ACCESS_TTL', 3600);      // access_token: 1h
 define('MCP_REFRESH_TTL', 2592000);  // refresh_token: 30d
 define('MCP_CODE_TTL', 600);         // authorization code: 10m
+define('MCP_UPLOAD_TTL', 600);       // upload token: 10m（prepare_upload → /upload）
 define('MCP_WORKSPACE_DIR', '.ht-mcp');  // 作業用の非公開ディレクトリ名（.ht 始まり）
 
 // ============================================================
@@ -534,6 +535,59 @@ function mcp_token_refresh($params) {
     mcp_send_token_response($payload['cid'], false);
 }
 
+// 生バイトの直接POSTアップロード（prepare_upload が発行したトークンで認証）。
+// MCP ツール引数では運べない binary を、クライアントの curl から受ける経路。
+function mcp_handle_upload() {
+    if (!isset($_SERVER['REQUEST_METHOD']) || $_SERVER['REQUEST_METHOD'] !== 'POST') {
+        mcp_send_json(['error' => 'method_not_allowed'], 405, ['Allow' => 'POST']);
+    }
+    $token = mcp_get_bearer_token();
+    if ($token === null && isset($_GET['token'])) {
+        $token = $_GET['token'];
+    }
+    $payload = ($token === null) ? null : mcp_verify_token($token, 'upload');
+    if ($payload === null || !isset($payload['path'])) {
+        mcp_send_json(['error' => 'invalid_token',
+            'error_description' => 'upload トークンが無効または期限切れです'], 401);
+    }
+    $GLOBALS['MCP_CLIENT_ID'] = $payload['cid'];
+    $path = $payload['path'];
+
+    if (!empty($_FILES)) {
+        $f = reset($_FILES);
+        $tmp = is_array($f['tmp_name']) ? $f['tmp_name'][0] : $f['tmp_name'];
+        $data = @file_get_contents($tmp);
+    } else {
+        $data = file_get_contents('php://input');
+    }
+    if ($data === false || $data === '') {
+        mcp_send_json(['error' => 'empty_body',
+            'error_description' => '本文が空です（--data-binary @file で送ってください）'], 400);
+    }
+
+    try {
+        mcp_assert_image_sane($path, $data);
+        $rp = mcp_resolve_path($path, false);
+        mcp_assert_writable_target($rp);
+        $dir = dirname($rp);
+        if (!is_dir($dir) && !@mkdir($dir, 0755, true)) {
+            throw new Exception('親ディレクトリを作成できません');
+        }
+        $n = file_put_contents($rp, $data);
+        if ($n === false) {
+            throw new Exception('書き込みに失敗しました');
+        }
+    } catch (Exception $e) {
+        mcp_audit_log('upload', ['path' => $path], 'error', $e->getMessage());
+        mcp_send_json(['error' => 'write_failed', 'error_description' => $e->getMessage()], 400);
+    }
+
+    $sha = hash('sha256', $data);
+    mcp_audit_log('upload', ['path' => $path, 'bytes' => $n, 'sha256' => $sha], 'ok', null);
+    mcp_send_json(['ok' => true, 'path' => $path, 'bytes' => $n, 'sha256' => $sha], 200,
+        ['Cache-Control' => 'no-store']);
+}
+
 function mcp_send_token_response($cid, $with_refresh) {
     $resp = [
         'access_token' => mcp_issue_token($cid, 'access', MCP_ACCESS_TTL),
@@ -672,6 +726,14 @@ function mcp_audit_log($name, $args, $status, $message) {
     } elseif ($name === 'download') {
         $rec['path']   = isset($args['path']) ? $args['path'] : null;
         $rec['source'] = isset($args['url']) ? $args['url'] : null;
+    } elseif ($name === 'upload') {
+        $rec['path']   = isset($args['path']) ? $args['path'] : null;
+        if (isset($args['bytes'])) {
+            $rec['bytes'] = $args['bytes'];
+        }
+        if (isset($args['sha256'])) {
+            $rec['sha256'] = $args['sha256'];
+        }
     } elseif ($name === 'edit_file') {
         $rec['path']    = isset($args['path']) ? $args['path'] : null;
         $rec['old_len'] = isset($args['old_string']) ? strlen((string)$args['old_string']) : 0;
@@ -792,8 +854,9 @@ function mcp_all_tool_defs() {
                 . '限りサイトは1バイトも変わらない（ローカルの作業コピーは存在しない）。'
                 . '【注意】既存ファイルの一部だけ直したいときは edit_file を使うこと。write_file は'
                 . '全文を置き換えるため、content に含めなかった内容は消える。'
-                . '画像など binary は encoding=base64 を指定し、content に base64 文字列を渡す'
-                . '（URL から取得して保存するなら download ツール）。書き込み後は read_file で確認。',
+                . '画像など binary は、ローカルに実ファイルがあるなら prepare_upload（curl 経由）を'
+                . '優先する。URL から取得するなら download。どうしても base64 で渡すなら'
+                . ' encoding=base64 を指定（モデルが実バイトを持てないと失敗しやすい）。書き込み後は read_file で確認。',
             'inputSchema' => [
                 'type' => 'object',
                 'properties' => [
@@ -822,6 +885,20 @@ function mcp_all_tool_defs() {
                     'replace_all' => ['type' => 'boolean', 'description' => '一致箇所をすべて置換する（既定 false）'],
                 ],
                 'required' => ['path', 'old_string', 'new_string'],
+            ],
+        ],
+        [
+            'name' => 'prepare_upload',
+            'description' => '画像など binary ファイルをサイトに置くための curl コマンドを発行する。'
+                . 'モデルが添付/生成した画像の実バイトを MCP 引数として渡せない場合の正規ルート。'
+                . '返ってきた curl コマンドの LOCAL_FILE を自分の環境の実ファイルパスに置き換え、'
+                . 'bash/コードツールで実行するとアップロードされる。binary は write_file より先にこれを検討する。',
+            'inputSchema' => [
+                'type' => 'object',
+                'properties' => [
+                    'path' => ['type' => 'string', 'description' => '保存先のサイトルートからの相対パス'],
+                ],
+                'required' => ['path'],
             ],
         ],
         [
@@ -967,8 +1044,9 @@ function mcp_tool_run($name, $args) {
         case 'read_file':  return mcp_t_read_file($args);
         case 'write_file': return mcp_t_write_file($args);
         case 'edit_file':  return mcp_t_edit_file($args);
-        case 'download':   return mcp_t_download($args);
-        case 'list_dir':   return mcp_t_list_dir($args);
+        case 'download':       return mcp_t_download($args);
+        case 'prepare_upload': return mcp_t_prepare_upload($args);
+        case 'list_dir':       return mcp_t_list_dir($args);
         case 'move':       return mcp_t_move($args);
         case 'delete':     return mcp_t_delete($args);
         case 'search':     return mcp_t_search($args);
@@ -1138,6 +1216,39 @@ function mcp_t_download($args) {
     return 'ダウンロードして保存しました（本番サイトに反映済み）: ' . $path . "\n"
         . 'source=' . $url . ' bytes=' . $n . ' sha256=' . hash('sha256', $data) . "\n"
         . '重要: 参照している HTML 等が正しくこのパスを指しているか確認してください。';
+}
+
+function mcp_t_prepare_upload($args) {
+    global $CONFIG;
+    $path = mcp_require_arg($args, 'path');
+    // 宛先がサイト配下に収まるか先に検証（実書き込みは /upload 側でも再検証）
+    mcp_resolve_path($path, false);
+
+    $cid = isset($GLOBALS['MCP_CLIENT_ID']) ? $GLOBALS['MCP_CLIENT_ID'] : null;
+    if ($cid === null || !isset($CONFIG['clients'][$cid])) {
+        throw new Exception('アップロード用トークンを発行できません（クライアント不明）');
+    }
+    $token = mcp_sign([
+        'cid'  => $cid,
+        'typ'  => 'upload',
+        'exp'  => time() + MCP_UPLOAD_TTL,
+        'gen'  => (int)$CONFIG['token_generation'],
+        'path' => $path,
+    ], $CONFIG['clients'][$cid]);
+
+    $u = mcp_base_url();
+    $endpoint = $u['server'] . '/upload';
+    $cmd = 'curl -sS -X POST --data-binary @LOCAL_FILE'
+        . ' -H "Authorization: Bearer ' . $token . '"'
+        . ' "' . $endpoint . '"';
+
+    return "画像など binary をサイトに置く手順（このトークンは約10分間・保存先 " . $path . " 専用）:\n"
+        . "1. 下の curl コマンドの LOCAL_FILE を、あなたの環境にある実ファイルのパスに置き換える。\n"
+        . "2. それを bash / コードツールで実行する。\n"
+        . "3. 返ってくる JSON の bytes / sha256 を確認し、必要なら HTML から " . $path . " を参照する。\n\n"
+        . $cmd . "\n\n"
+        . "注意: この経路はサンドボックスに実ファイルがあり、かつ外部へ HTTP 送信できる場合に機能する。"
+        . "送信できないときは download(url, path)、または write_file(encoding=base64) を検討する。";
 }
 
 // http(s) を取得して中身を返す。curl 優先、無ければ allow_url_fopen。
@@ -1390,6 +1501,9 @@ function mcp_instructions() {
         . 'write_file からやり直します（read-after-write）。';
     $lines[] = '4. 完了報告には、確認できた変更箇所の実引用と、write_file が返した保存確認'
         . '（バイト数・SHA-256）を含めてください。日付などは解決済みの絶対値で伝えること。';
+    $lines[] = '5. 画像など binary ファイルを置くときは、write_file への base64 直渡しではなく'
+        . ' prepare_upload を使うこと。返ってくる curl コマンドを bash/コードツールで実行して'
+        . 'アップロードする（URL から取れるものは download でもよい）。';
 
     if (mcp_workspace_available()) {
         $ws = MCP_WORKSPACE_DIR;
@@ -1628,6 +1742,9 @@ function mcp_main() {
             return;
         case '/register':
             mcp_register();
+            return;
+        case '/upload':
+            mcp_handle_upload();
             return;
     }
 

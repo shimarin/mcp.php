@@ -46,4 +46,5 @@ define('MCP_PROTOCOL_VERSION', '2025-06-18');
 define('MCP_ACCESS_TTL', 3600);      // access_token: 1h
 define('MCP_REFRESH_TTL', 2592000);  // refresh_token: 30d
 define('MCP_CODE_TTL', 600);         // authorization code: 10m
+define('MCP_UPLOAD_TTL', 600);       // upload token: 10m（prepare_upload → /upload）
 define('MCP_WORKSPACE_DIR', '.ht-mcp');  // 作業用の非公開ディレクトリ名（.ht 始まり）
